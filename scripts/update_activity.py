@@ -1,4 +1,4 @@
-"""Refresh the profile README using public GitHub activity only."""
+"""Show personal projects and genuine public open-source PRs."""
 import json
 import os
 from datetime import datetime, timedelta, timezone
@@ -12,6 +12,15 @@ START = "<!-- ACTIVITY:START -->"
 END = "<!-- ACTIVITY:END -->"
 README = Path(__file__).resolve().parents[1] / "README.md"
 LOCAL_TZ = timezone(timedelta(hours=8))
+
+# Coursework, exercises, group assignments and this profile are not portfolio projects.
+EXCLUDED_REPOS = {
+    PROFILE.lower(),
+    f"{USER}/git-practice".lower(),
+    f"{USER}/OSSDT-26".lower(),
+    f"{USER}/campus-flea-market".lower(),
+}
+EXCLUDED_OWNERS = {"ustb-se-course"}
 
 
 def api(path, **params):
@@ -44,23 +53,36 @@ def search(fetch, qualifier="", sort="created"):
 
 def collect(fetch=api):
     events = {}
+    repos = fetch(f"users/{USER}/repos", type="owner", sort="created",
+                  direction="desc", per_page=100)
+    personal = {
+        repo["full_name"].lower()
+        for repo in repos
+        if not repo.get("private", True) and not repo.get("fork", False)
+        and repo["full_name"].lower() not in EXCLUDED_REPOS
+    }
 
     def add(date, kind, repo, url, number=None):
-        if not date or not url or repo.lower() == PROFILE.lower():
+        name = repo.lower()
+        owner = name.split("/", 1)[0]
+        if not date or not url or name in EXCLUDED_REPOS or owner in EXCLUDED_OWNERS:
             return
         if not url.startswith("https://github.com/"):
             return
+        # Own activity must be in a personal, non-fork project.
+        # For upstream projects, show actual PR contributions, not forks or issues.
+        if name not in personal and (owner == USER.lower() or not kind.startswith("PR ")):
+            return
         label = f"{repo} #{number}" if number is not None else repo
-        events[(kind, url)] = (datetime.fromisoformat(date.replace("Z", "+00:00")),
-                               kind, label, url)
+        key = ("PR", url) if kind.startswith("PR ") else (kind, url)
+        if key in events and events[key][1] == "PR MERGED" and kind != "PR MERGED":
+            return
+        events[key] = (datetime.fromisoformat(date.replace("Z", "+00:00")),
+                       kind, label, url)
 
-    repos = fetch(f"users/{USER}/repos", type="owner", sort="created",
-                  direction="desc", per_page=100)
     for repo in repos:
-        if repo.get("private", True):
-            continue
-        kind = "REPO FORKED" if repo.get("fork") else "REPO CREATED"
-        add(repo["created_at"], kind, repo["full_name"], repo["html_url"])
+        if repo["full_name"].lower() in personal:
+            add(repo["created_at"], "REPO CREATED", repo["full_name"], repo["html_url"])
 
     for item in search(fetch):
         if item.get("user", {}).get("login", "").lower() != USER.lower():
